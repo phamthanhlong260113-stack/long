@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Làng Mafia Online</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:auto;padding:1rem}
+button,input{font:inherit;padding:.55rem .8rem;margin:.2rem;border-radius:.6rem;border:1px solid #888}
+div{white-space:pre-line;margin:.5rem 0}
+#role{font-weight:700}
+</style>
+</head>
+<body>
+<h1>Làng Mafia Online</h1>
+<div id="status">Nhập tên để vào.</div>
+<div id="join"><input id="name" maxlength="14" placeholder="Tên"><input id="code" maxlength="6" placeholder="Mã phòng"><br><button id="enter">Vào phòng</button><button id="create">Tạo phòng mới</button></div>
+<button id="invite" hidden>Mời bạn bè</button>
+<div id="role"></div>
+<div id="list"></div>
+<div id="act"></div>
+<div id="log"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const R={M:'Mafia',C:'Cảnh sát',B:'Bác sĩ',D:'Dân thường'},PRE='langmafia-vn-';
+const $=id=>document.getElementById(id);
+const rnd=a=>a[Math.random()*a.length|0];
+let token=Math.random().toString(36).slice(2);
+try{token=sessionStorage.t||(sessionStorage.t=token)}catch(e){}
+let P=[],phase='lobby',day=0,log=[],conn,isHost=false,code='';
+$('code').value=new URLSearchParams(location.search).get('r')||'';
+function button(box,t,f){const b=document.createElement('button');b.textContent=t;b.onclick=f;$(box).append(b)}
+const alive=()=>P.filter(p=>p.a);
+
+/* Chủ phòng */
+function view(me){
+ return {phase,day,log,me:me.i,role:me.r&&R[me.r],note:me.note,sent:me.pick!==undefined,
+  waiting:alive().filter(p=>p.pick===undefined).length,
+  players:P.map(p=>({i:p.i,n:p.n,a:p.a,r:(!p.a||phase==='end')&&p.r?R[p.r]:''}))};
+}
+function sync(){P.forEach(p=>{if(p.host)render(view(p));else if(p.c&&p.c.open)p.c.send(view(p))})}
+function add(tok,n,c){
+ let p=P.find(x=>x.tok===tok);
+ if(p){p.c=c;return sync()}
+ if(phase!=='lobby'||P.length>=16)return c&&c.send({error:'Phòng đã đóng hoặc đầy.'});
+ P.push({i:P.length,tok,n:String(n).slice(0,14),c,a:true,host:!c});sync();
+}
+function choose(tok,d){
+ const p=P.find(x=>x.tok===tok);
+ if(!p||!p.a||d.k!==phase+day||(phase!=='night'&&phase!=='day'))return;
+ p.pick=d.id;
+ if(alive().every(x=>x.pick!==undefined))resolve();else sync();
+}
+function start(){
+ const n=P.length,m=Math.max(1,n/4|0);
+ const r=P.map((_,i)=>i<m?'M':i===m?'C':i===m+1?'B':'D');
+ for(let i=n-1;i>0;i--){const j=Math.random()*(i+1)|0;[r[i],r[j]]=[r[j],r[i]]}
+ P.forEach((p,i)=>{p.r=r[i];p.a=true;p.note='';delete p.pick});
+ const mates=P.filter(p=>p.r==='M').map(p=>p.n).join(', ');
+ P.forEach(p=>{if(p.r==='M')p.note='Phe Mafia: '+mates});
+ phase='night';day=1;log=['Đã chia vai. '+m+' Mafia.'];sync();
+}
+function top(list){
+ const c=new Map();list.filter(Boolean).forEach(x=>c.set(x,(c.get(x)||0)+1));
+ const max=Math.max(0,...c.values());return [...c.keys()].filter(x=>c.get(x)===max);
+}
+function resolve(){
+ const al=alive(),get=p=>al.find(q=>q.i===p.pick);
+ const out=(p,w)=>{p.a=false;log.unshift(p.n+' '+w+'. Vai: '+R[p.r]+'.')};
+ if(phase==='night'){
+  const kill=rnd(top(al.filter(p=>p.r==='M').map(get)));
+  const doc=al.find(p=>p.r==='B'),cop=al.find(p=>p.r==='C'),t=cop&&get(cop);
+  if(t)cop.note=t.n+(t.r==='M'?' LÀ Mafia.':' không phải Mafia.');
+  if(kill&&!(doc&&get(doc)===kill))out(kill,'đã chết trong đêm');else log.unshift('Đêm '+day+': không ai chết.');
+  phase='day';
+ }else{
+  const v=top(al.map(get));
+  if(v.length===1)out(v[0],'bị treo cổ');else log.unshift('Hòa phiếu. Không ai bị treo.');
+  phase='night';day++;
+ }
+ P.forEach(p=>delete p.pick);
+ const m=alive().filter(p=>p.r==='M').length;
+ if(!m||m>=alive().length-m){phase='end';log.unshift(m?'Mafia thắng.':'Dân làng thắng.')}
+ sync();
+}
+
+/* Giao diện */
+function render(s){
+ if(s.error){$('status').textContent=s.error;return}
+ $('join').hidden=true;$('invite').hidden=s.phase!=='lobby';
+ const me=s.players.find(p=>p.i===s.me);
+ $('status').textContent={lobby:'Phòng '+code+': '+s.players.length+' người. Cần ít nhất 4.',night:'Đêm '+s.day,day:'Ngày '+s.day+'. Cãi nhau rồi bỏ phiếu.',end:'Kết thúc.'}[s.phase];
+ $('role').textContent=s.role&&s.phase!=='lobby'?'Vai của bạn: '+s.role+(s.note?'\n'+s.note:''):'';
+ $('list').textContent=s.players.map(p=>(p.a?'• ':'✕ ')+p.n+(p.r?' ('+p.r+')':'')).join('\n');
+ $('log').textContent=s.log.join('\n');
+ $('act').textContent='';
+ const playing=s.phase==='night'||s.phase==='day';
+ if(playing&&me.a&&!s.sent){
+  const night=s.phase==='night',k=s.phase+s.day;
+  $('act').textContent=night?'Chọn một người (Mafia giết, Bác sĩ cứu, Cảnh sát soi, Dân chọn cho có):':'Treo cổ ai?';
+  const send=id=>{const d={k,id};if(isHost)choose(token,d);else conn.send(d)};
+  s.players.filter(p=>p.a).forEach(p=>button('act',p.n,()=>send(p.i)));
+  button('act','Bỏ qua',()=>send(-1));
+ }else if(playing)$('act').textContent='Đang chờ '+s.waiting+' người.';
+ if(isHost){
+  if(s.phase==='lobby'&&P.length>=4)button('act','Bắt đầu',start);
+  if(s.phase==='end')button('act','Ván mới',start);
+  if(playing)button('act','Chốt lượt ngay',resolve);
+ }
+}
+function name(){const n=$('name').value.trim();if(!n)$('status').textContent='Cần tên. Ẩn danh đã đủ đáng ngờ.';return n}
+const lost=e=>{$('status').textContent='Lỗi kết nối ('+(e&&e.type||'mất mạng')+'). Tải lại trang rồi thử lại.';$('join').hidden=false};
+$('create').onclick=()=>{
+ const n=name();if(!n)return;
+ code=Math.random().toString(36).slice(2,8).toUpperCase();
+ $('status').textContent='Đang tạo phòng…';
+ const peer=new Peer(PRE+code);
+ peer.on('error',lost);
+ peer.on('open',()=>{isHost=true;add(token,n)});
+ peer.on('connection',c=>{let tok;c.on('data',d=>{if(d.join){tok=String(d.join);add(tok,d.n,c)}else if(tok)choose(tok,d)})});
+};
+$('enter').onclick=()=>{
+ const n=name();code=$('code').value.trim().toUpperCase();if(!n||!code)return;
+ $('status').textContent='Đang vào phòng…';
+ const peer=new Peer();
+ peer.on('error',lost);
+ peer.on('open',()=>{conn=peer.connect(PRE+code,{reliable:true});conn.on('open',()=>conn.send({join:token,n}));conn.on('data',render);conn.on('close',lost)});
+};
+$('invite').onclick=async()=>{
+ const url=location.origin+location.pathname+'?r='+code;
+ try{if(navigator.share)await navigator.share({url});else{await navigator.clipboard.writeText(url);$('invite').textContent='Đã sao chép link'}}catch(e){prompt('Sao chép link này:',url)}
+};
+</script>
+</body>
+</html>
